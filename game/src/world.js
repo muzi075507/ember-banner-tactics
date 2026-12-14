@@ -2,12 +2,12 @@
 // ranges, damage with cover and counterattacks, healing, the enemy phase
 // AI, and campaign progression across the three maps.
 
-import { CLASSES, TERRAIN, MAPS } from './units.js';
+import { CLASSES, TERRAIN, MAPS, SKILLS } from './units.js';
 
 export const COLS = 12, ROWS = 9;
 
 export function newCampaign(rng = Math.random) {
-  const game = { rng, mapIndex: 0, wins: 0, now: 0, floaters: [], log: [] };
+  const game = { rng, mapIndex: 0, wins: 0, now: 0, floaters: [], log: [], bonuses: {}, totalTurns: 0, skillArmed: false };
   startMap(game, 0);
   return game;
 }
@@ -22,7 +22,12 @@ export function startMap(game, index) {
   game.reachable = new Map();
   game.units = [];
   let id = 0;
-  for (const [cls, x, y] of map.player) game.units.push(makeUnit(id++, cls, 'player', x, y));
+  for (const [cls, x, y] of map.player) {
+    const u = makeUnit(id++, cls, 'player', x, y);
+    const b = game.bonuses[cls] || 0;           // level-ups from maps already won
+    u.maxHp += b * 3; u.hp = u.maxHp; u.atkBonus = b; u.level = 1 + b;
+    game.units.push(u);
+  }
   for (const [cls, x, y] of map.enemy) game.units.push(makeUnit(id++, cls, 'enemy', x, y));
   game.message = `${map.name}. ${map.intro}`;
   game.log = [`— ${map.name} —`];
@@ -30,7 +35,7 @@ export function startMap(game, index) {
 
 function makeUnit(id, cls, side, x, y) {
   const c = CLASSES[cls];
-  return { id, cls, side, x, y, hp: c.hp, maxHp: c.hp, acted: false, moved: false, flash: 0, dead: false };
+  return { id, cls, side, x, y, hp: c.hp, maxHp: c.hp, acted: false, moved: false, flash: 0, dead: false, atkBonus: 0, level: 1, skillReadyTurn: 1, stunned: false };
 }
 
 export const tileAt = (game, x, y) => game.map.rows[y][x];
@@ -93,7 +98,7 @@ function floater(game, x, y, text, color) {
 export function strike(game, attacker, defender) {
   const cover = attacker.cls === 'mage' ? 0 : TERRAIN[tileAt(game, defender.x, defender.y)].cover;
   const variance = Math.floor(game.rng() * 3) - 1;
-  const damage = Math.max(1, CLASSES[attacker.cls].atk + variance - cover);
+  const damage = Math.max(1, CLASSES[attacker.cls].atk + (attacker.atkBonus||0) + variance - cover);
   defender.hp -= damage;
   defender.flash = game.now;
   floater(game, defender.x, defender.y, `-${damage}`, '#ffd94a');
@@ -121,9 +126,11 @@ export function strike(game, attacker, defender) {
 function checkEnd(game) {
   if (!alive(game, 'enemy').length) {
     game.wins++;
+    game.totalTurns += game.turn;
+    for (const u of alive(game, 'player')) game.bonuses[u.cls] = (game.bonuses[u.cls] || 0) + 1;
     game.phase = game.mapIndex >= MAPS.length - 1 ? 'campaign' : 'victory';
     game.message = game.phase === 'campaign'
-      ? 'The Ember Banner is yours. Campaign complete!'
+      ? `The Ember Banner is yours in ${game.totalTurns} turns — rank ${campaignRank(game)}!`
       : `${game.map.name} won in ${game.turn} turns! Press Enter for the next map.`;
     return true;
   }
@@ -135,6 +142,78 @@ function checkEnd(game) {
   return false;
 }
 
+export function campaignRank(game) {
+  const t = game.totalTurns;
+  return t <= 26 ? 'S — Legend of the Banner' : t <= 34 ? 'A — Banner Captain' : t <= 44 ? 'B — Seasoned Commander' : 'C — Banner Bearer';
+}
+
+export function skillReady(game, unit) {
+  return unit.side === 'player' && SKILLS[unit.cls] && game.turn >= unit.skillReadyTurn && !unit.acted;
+}
+
+export function armSkill(game) {
+  const sel = game.selected;
+  if (!sel || !skillReady(game, sel)) return false;
+  game.skillArmed = !game.skillArmed;
+  game.message = game.skillArmed
+    ? `${SKILLS[sel.cls].name}: ${SKILLS[sel.cls].desc}`
+    : 'Skill lowered.';
+  return true;
+}
+
+function useSkill(game, sel, x, y) {
+  const clicked = unitAt(game, x, y);
+  const d = Math.abs(x - sel.x) + Math.abs(y - sel.y);
+  const done = (msg) => {
+    sel.skillReadyTurn = game.turn + SKILLS[sel.cls].cd;
+    sel.acted = true; game.selected = null; game.skillArmed = false;
+    if (!checkEnd(game)) game.message = msg;
+    return 'skill';
+  };
+  if (sel.cls === 'knight' && clicked?.side === 'enemy' && d === 1) {
+    strike(game, sel, clicked);
+    if (!clicked.dead) { clicked.stunned = true; floater(game, clicked.x, clicked.y, 'STUNNED', '#8ad4ff'); }
+    game.log.push(`Knight Shield Bash stuns ${CLASSES[clicked.cls].name}!`);
+    return done('Shield Bash! The enemy will skip its phase.');
+  }
+  if (sel.cls === 'archer' && clicked?.side === 'enemy' && d >= 2 && d <= 4) {
+    const dmg = CLASSES.archer.atk + (sel.atkBonus||0) + 4;
+    clicked.hp -= dmg; clicked.flash = game.now;
+    floater(game, clicked.x, clicked.y, `-${dmg}`, '#aef2b0');
+    game.log.push(`Archer Piercing Shot hits ${CLASSES[clicked.cls].name} for ${dmg} (cover ignored).`);
+    if (clicked.hp <= 0) { clicked.dead = true; game.log.push(`${CLASSES[clicked.cls].name} falls!`); }
+    return done('Piercing Shot loosed.');
+  }
+  if (sel.cls === 'mage' && clicked?.side === 'enemy' && d >= 1 && d <= 2) {
+    const dmg = CLASSES.mage.atk + (sel.atkBonus||0) + 2;
+    for (const t of alive(game, 'enemy')) {
+      const td = Math.abs(t.x - clicked.x) + Math.abs(t.y - clicked.y);
+      if (td === 0 || td === 1) {
+        const amount = td === 0 ? dmg : Math.ceil(dmg / 2);
+        t.hp -= amount; t.flash = game.now;
+        floater(game, t.x, t.y, `-${amount}`, '#ffb35a');
+        if (t.hp <= 0) { t.dead = true; game.log.push(`${CLASSES[t.cls].name} burns away!`); }
+      }
+    }
+    game.log.push('Mage Ember Nova erupts!');
+    return done('Ember Nova! Splash damage done.');
+  }
+  if (sel.cls === 'cleric' && clicked === sel) {
+    let healed = 0;
+    for (const t of alive(game, 'player')) {
+      if (Math.abs(t.x - sel.x) + Math.abs(t.y - sel.y) <= 2 && t.hp < t.maxHp) {
+        const amount = Math.min(9, t.maxHp - t.hp);
+        t.hp += amount; healed += amount;
+        floater(game, t.x, t.y, `+${amount}`, '#7fd08a');
+      }
+    }
+    game.log.push(`Cleric Radiance restores ${healed} HP across the line.`);
+    return done('Radiance! The line holds.');
+  }
+  game.message = 'That target does not fit the skill. Press S to lower it.';
+  return null;
+}
+
 // One click on tile (x, y) during the player phase.
 export function clickTile(game, x, y) {
   if (game.phase !== 'player') return null;
@@ -142,6 +221,7 @@ export function clickTile(game, x, y) {
   const sel = game.selected;
 
   if (sel && !sel.acted) {
+    if (game.skillArmed) return useSkill(game, sel, x, y);
     // attack / heal a unit in range from the selected unit's tile
     const [lo, hi] = rangeOf(game, sel);
     const d = Math.abs(x - sel.x) + Math.abs(y - sel.y);
@@ -181,7 +261,7 @@ export function clickTile(game, x, y) {
   if (clicked && clicked.side === 'player' && !clicked.acted) {
     select(game, clicked);
     const c = CLASSES[clicked.cls];
-    game.message = `${c.name}: move ${c.move}, range ${rangeOf(game, clicked).join('-')}, atk ${c.atk}. Blue = move, red rings = targets.`;
+    game.message = `${c.name} Lv${clicked.level}: move ${c.move}, range ${rangeOf(game, clicked).join('-')}, atk ${c.atk + clicked.atkBonus}. ${skillReady(game, clicked) ? `Press S for ${SKILLS[clicked.cls].name}!` : `${SKILLS[clicked.cls].name} ready turn ${clicked.skillReadyTurn}.`}`;
     return 'select';
   }
   game.selected = null;
@@ -190,7 +270,7 @@ export function clickTile(game, x, y) {
 
 export function endPlayerTurn(game) {
   if (game.phase !== 'player') return;
-  game.selected = null;
+  game.selected = null; game.skillArmed = false;
   game.phase = 'enemy';
   game.enemyQueue = alive(game, 'enemy').map(u => u.id);
   game.enemyTimer = game.now + 0.55;
@@ -212,6 +292,12 @@ export function updateEnemy(game) {
   const unit = game.units.find(u => u.id === id);
   game.enemyTimer = game.now + 0.62;
   if (!unit || unit.dead) return null;
+  if (unit.stunned) {
+    unit.stunned = false;
+    floater(game, unit.x, unit.y, 'STUNNED', '#8ad4ff');
+    game.log.push(`${CLASSES[unit.cls].name} is stunned and loses its turn.`);
+    return 'enemy-stunned';
+  }
 
   const reachable = computeReachable(game, unit);
   let best = null;
@@ -246,5 +332,5 @@ export function updateEnemy(game) {
 export function nextMap(game) {
   if (game.phase === 'victory') startMap(game, game.mapIndex + 1);
   else if (game.phase === 'defeat') startMap(game, game.mapIndex);
-  else if (game.phase === 'campaign') { game.wins = 0; startMap(game, 0); }
+  else if (game.phase === 'campaign') { game.wins = 0; game.bonuses = {}; game.totalTurns = 0; startMap(game, 0); }
 }

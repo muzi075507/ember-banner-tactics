@@ -2,7 +2,7 @@
 // the animation loop driving the enemy phase, and staged scenes for
 // screenshots (?shot=battle|move|victory renders one seeded moment).
 
-import { newCampaign, clickTile, endPlayerTurn, updateEnemy, nextMap, select, startMap, COLS, ROWS } from './world.js';
+import { newCampaign, clickTile, endPlayerTurn, updateEnemy, nextMap, select, startMap, armSkill, COLS, ROWS } from './world.js';
 import { draw, W, H, TILE, OX, OY } from './render.js';
 import { wakeAudio, sfx } from './audio.js';
 
@@ -46,8 +46,9 @@ function stageShot(name) {
     Object.assign(brute, { x: 9, y: 4, hp: 18 });
     game.log = ['— Map 1 — The Ford —', 'Knight hits Brute for 12.', 'Brute counters for 6.', 'Archer hits Stinger for 8.', 'Hexer hits Mage for 10.'];
     game.floaters = [{ x: 9, y: 4, text: '-12', color: '#ffd94a', born: 29.75 }];
-    select(game, by('archer'));
-    game.message = 'Archer: move 4, range 2-3, atk 9. Blue = move, red rings = targets.';
+    by('knight').level = 3; by('mage').level = 3; by('archer').level = 2;
+    select(game, by('mage'));
+    armSkill(game);
   } else if (name === 'move') {
     game.turn = 2;
     const knight = game.units.find(u => u.cls === 'knight');
@@ -55,15 +56,29 @@ function stageShot(name) {
     game.log = ['— Map 1 — The Ford —', 'Archer hits Stinger for 8.'];
     select(game, knight);
     game.message = 'Knight: move 4, range 1-1, atk 11. Blue = move, red rings = targets.';
+  } else if (name === 'throne') {
+    startMap(game, 3);
+    game.turn = 3;
+    game.bonuses = { knight: 3, archer: 3, mage: 3, cleric: 3 };
+    startMap(game, 3);
+    game.turn = 3;
+    const by = cls => game.units.find(u => u.cls === cls && u.side === 'player');
+    Object.assign(by('knight'), { x: 6, y: 4 });
+    Object.assign(by('archer'), { x: 4, y: 3 });
+    Object.assign(by('mage'), { x: 4, y: 5 });
+    select(game, by('knight'));
+    armSkill(game);
+    game.log = ['— Map 4 — The Ember Throne —', 'Mage Ember Nova burns Brute for 15.', 'Cleric Radiance restores 18 HP.'];
   } else if (name === 'victory') {
-    startMap(game, 2);
-    game.turn = 7;
+    startMap(game, 3);
+    game.turn = 6;
+    game.totalTurns = 24;
     for (const u of game.units) if (u.side === 'enemy') u.dead = true;
     const knight = game.units.find(u => u.cls === 'knight');
     Object.assign(knight, { x: 9, y: 4, hp: 19 });
     game.phase = 'campaign';
-    game.message = 'The Ember Banner is yours. Campaign complete!';
-    game.log = ['— Map 3 — The Ember Banner —', 'Knight hits Warchief for 11.', 'Warchief falls!'];
+    game.message = 'The Ember Banner is yours in 24 turns — rank S — Legend of the Banner!';
+    game.log = ['— Map 4 — The Ember Throne —', 'Knight hits Warchief for 14.', 'Warchief falls!'];
   }
 }
 if (shot) stageShot(shot);
@@ -76,6 +91,12 @@ function toLogical(e) {
 canvas.addEventListener('pointerdown', e => {
   wakeAudio();
   const p = toLogical(e);
+  const sk = game.skillRect;
+  if (sk && p.x >= sk.x && p.x <= sk.x + sk.w && p.y >= sk.y && p.y <= sk.y + sk.h) {
+    if (armSkill(game)) sfx.select();
+    status.textContent = game.message;
+    return;
+  }
   const btn = game.endTurnRect;
   if (btn && p.x >= btn.x && p.x <= btn.x + btn.w && p.y >= btn.y && p.y <= btn.y + btn.h) {
     if (game.phase === 'player') { endPlayerTurn(game); sfx.turn(); }
@@ -86,7 +107,7 @@ canvas.addEventListener('pointerdown', e => {
   const result = clickTile(game, tx, ty);
   if (result === 'select') sfx.select();
   else if (result === 'move') sfx.move();
-  else if (result === 'attack') sfx.attack();
+  else if (result === 'attack' || result === 'skill') sfx.attack();
   else if (result === 'heal') sfx.heal();
   else if (result === 'wait') sfx.wait();
   if (game.phase === 'victory' || game.phase === 'campaign') sfx.victory();
@@ -103,8 +124,11 @@ addEventListener('keydown', e => {
     else if (game.phase === 'victory' || game.phase === 'campaign') nextMap(game);
   } else if (k === 'r' && (game.phase === 'defeat' || game.phase === 'campaign')) {
     nextMap(game);
+  } else if (k === 's' && game.phase === 'player') {
+    if (armSkill(game)) sfx.select();
+    status.textContent = game.message;
   } else if (k === 'escape') {
-    game.selected = null;
+    game.selected = null; game.skillArmed = false;
   }
 });
 

@@ -2,8 +2,8 @@
 // unit tokens with HP bars, turn order and battle log panels, and the
 // victory / defeat / campaign banners.
 
-import { CLASSES } from './units.js';
-import { COLS, ROWS, tileAt, alive, targetsFrom, rangeOf } from './world.js';
+import { CLASSES, SKILLS, MAPS } from './units.js';
+import { COLS, ROWS, tileAt, alive, targetsFrom, rangeOf, skillReady } from './world.js';
 
 export const W = 1280, H = 720;
 export const TILE = 68;
@@ -109,7 +109,7 @@ function drawHighlights(ctx, game) {
       const d = Math.abs(x - sel.x) + Math.abs(y - sel.y);
       if (d >= lo && d <= hi) {
         const [px, py] = tileXY(x, y);
-        ctx.strokeStyle = 'rgba(255,96,80,0.55)'; ctx.lineWidth = 2;
+        ctx.strokeStyle = game.skillArmed ? 'rgba(255,179,90,0.9)' : 'rgba(255,96,80,0.55)'; ctx.lineWidth = 2;
         ctx.strokeRect(px + 4, py + 4, TILE - 8, TILE - 8);
       }
     }
@@ -158,6 +158,18 @@ function drawUnits(ctx, game) {
     ctx.fillRect(cx - 23, py + TILE - 12, 46 * frac, 5);
     ctx.fillStyle = '#fff'; ctx.font = 'bold 11px Georgia, serif';
     ctx.fillText(`${u.hp}`, cx, py + TILE - 16);
+    if (u.side === 'player' && u.level > 1) {
+      ctx.fillStyle = '#ffd94a'; ctx.font = 'bold 12px Georgia, serif';
+      ctx.fillText(`Lv${u.level}`, cx + 24, py + 14);
+    }
+    if (u.stunned) {
+      ctx.fillStyle = '#8ad4ff'; ctx.font = 'bold 15px Georgia, serif';
+      ctx.fillText('✦', cx - 24, py + 15);
+    }
+    if (u.side === 'player' && skillReady(game, u) && game.phase === 'player') {
+      ctx.fillStyle = '#ffb35a';
+      ctx.beginPath(); ctx.arc(cx + 22, cy - 20, 5, 0, Math.PI * 2); ctx.fill();
+    }
   }
   ctx.textAlign = 'left';
 }
@@ -183,11 +195,11 @@ function panel(ctx, x, y, w, h, alpha = 0.66) {
 }
 
 function drawHud(ctx, game) {
-  panel(ctx, 16, 14, 700, 62);
+  panel(ctx, 16, 14, 532, 62);
   ctx.fillStyle = '#f4ead2'; ctx.font = 'bold 28px Georgia, serif';
   ctx.fillText('⚑ Ember Banner', 34, 54);
-  ctx.font = '19px Georgia, serif'; ctx.fillStyle = '#cfe0ea';
-  ctx.fillText(`${game.map.name}   ·   Turn ${game.turn}   ·   ${game.phase === 'enemy' ? 'Enemy phase' : 'Your phase'}`, 268, 52);
+  ctx.font = '17px Georgia, serif'; ctx.fillStyle = '#cfe0ea';
+  ctx.fillText(`${game.map.name.split('—')[1]?.trim() || game.map.name} · Turn ${game.turn}`, 262, 52);
 
   // End Turn button
   const bx = 736, by = 14;
@@ -197,6 +209,24 @@ function drawHud(ctx, game) {
   ctx.fillText('End Turn ⏎', bx + 75, by + 40);
   ctx.textAlign = 'left';
   game.endTurnRect = { x: bx, y: by, w: 150, h: 62 };
+
+  // Skill button (enabled when the selected unit's skill is ready)
+  const sel = game.selected;
+  const canSkill = sel && skillReady(game, sel);
+  panel(ctx, 560, by, 164, 62, canSkill ? 0.95 : 0.4);
+  ctx.fillStyle = game.skillArmed ? '#ffb35a' : canSkill ? '#ffd94a' : '#8a93a2';
+  ctx.font = 'bold 17px Georgia, serif'; ctx.textAlign = 'center';
+  ctx.fillText(sel && SKILLS[sel.cls] ? `⚡ ${SKILLS[sel.cls].name}` : '⚡ Skill (S)', 642, by + 28);
+  ctx.font = '13px Georgia, serif';
+  ctx.fillText(sel && SKILLS[sel.cls] ? (canSkill ? (game.skillArmed ? 'click a target!' : 'press S / click') : `ready turn ${sel.skillReadyTurn}`) : 'select a unit', 642, by + 48);
+  ctx.textAlign = 'left';
+  game.skillRect = { x: 560, y: by, w: 164, h: 62 };
+
+  // campaign progress dots
+  for (let i = 0; i < MAPS.length; i++) {
+    ctx.fillStyle = i < game.mapIndex ? '#57b96a' : i === game.mapIndex ? '#ffd94a' : '#46586a';
+    ctx.beginPath(); ctx.arc(452 + i * 24, 88, 6, 0, Math.PI * 2); ctx.fill();
+  }
 
   drawSidePanel(ctx, game);
 
@@ -226,9 +256,9 @@ function drawSidePanel(ctx, game) {
     ctx.font = 'bold 17px Georgia, serif';
     ctx.fillStyle = u.side === 'player' ? '#cfe6ff' : '#ffc9bd';
     ctx.fillText(c.name, x + 52, ry + 2);
-    ctx.font = '14px Georgia, serif'; ctx.fillStyle = '#9db8c8';
+    ctx.font = '13px Georgia, serif'; ctx.fillStyle = '#9db8c8';
     const state = u.side === 'enemy' ? 'enemy' : u.acted ? 'done' : u.moved ? 'moved' : 'ready';
-    ctx.fillText(`HP ${u.hp}/${u.maxHp} · mv ${c.move} · rng ${rangeOf(game, u).join('-')} · atk ${c.atk} · ${state}`, x + 52, ry + 21);
+    ctx.fillText(`HP ${u.hp}/${u.maxHp} · rng ${rangeOf(game, u).join('-')} · atk ${c.atk + (u.atkBonus||0)} · ${state}${u.side==='player' ? (skillReady(game,u) ? ' · ⚡' : ` · ⚡t${u.skillReadyTurn}`) : ''}`, x + 52, ry + 21);
     ry += 44;
   }
 
@@ -245,11 +275,12 @@ function drawSidePanel(ctx, game) {
   ry += 10;
   ctx.fillStyle = '#9db8c8'; ctx.font = 'italic 14.5px Georgia, serif';
   const tips = [
+    '⚡ Skills: select a unit, press S.',
+    'Knight stuns · Archer pierces cover.',
+    'Mage splashes · Cleric heals the line.',
+    'Survivors level up each map won.',
     'Forest & ruins: -3 damage taken.',
-    'Hills: +1 range for shooters.',
-    'Archers cannot shoot adjacent.',
-    'Mages ignore cover. Clerics heal.',
-    'Defenders counterattack in range.',
+    'Hills: +1 range. Counterattacks bite.',
   ];
   for (const tip of tips) { ctx.fillText(tip, x + 18, ry); ry += 21; }
 }
